@@ -44,3 +44,32 @@ BOOL_COLS = [
 DROP_COLS = ["project_id", "hours_spent", "log_hours", "hours_bucket"]
 
 def normalize_booleans(frame: pd.DataFrame) -> pd.DataFrame:
+    bool_map = {
+        True: 1.0,
+        False: 0.0,
+        "True": 1.0,
+        "False": 0.0,
+        "true": 1.0,
+        "false": 0.0,
+        1: 1.0,
+        0: 0.0,
+        1.0: 1.0,
+        0.0: 0.0,
+    }
+
+    for col in BOOL_COLS:
+        if col in frame.columns:
+            frame[col] = pd.to_numeric(frame[col].map(bool_map), errors="coerce")
+    return frame
+
+def build_features(tr: pd.DataFrame, te: pd.DataFrame):
+    n_train = len(tr)
+    full = pd.concat([tr, te], axis=0, ignore_index=True)
+    X = full.drop(columns=[c for c in DROP_COLS if c in full.columns]).copy()
+    X = normalize_booleans(X)
+
+    #informative missingers flags (missing = absent artifact or unmeasurable)
+
+    X["has_git_history"] = X["num_commits"].notna().astype(float)
+    X["has_readme_flag"] = (X["readme_word_count"].fillna(0.0) > 0).astype(float)
+    
