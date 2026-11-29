@@ -112,4 +112,80 @@ def build_features(tr: pd.DataFrame, te: pd.DataFrame):
     #codebase architecture
 
     X["code_per_file"] = X["lines_of_code"] / (X["num_source_files"] + 1.0)
-    
+    X["files_per_dir"] = X["num_source_files"] / (X["num_directories"] + 1.0)
+    X["files_per_dir"] = X["num_source_files"] / (X["num_directories"] + 1.0)
+    X["deps_per_file"] = X["num_dependencies"] / (X["num_source_files"] + 1.0)
+    X["comment_lines_est"] = X["lines_of_code"] * X["comment_line_ratio"].fillna(0.0)
+
+    X["total_assets"] = (
+        X["num_image_files"].fillna(0.0)
+        + X["num_audio_files"].fillna(0.0)
+        + X["num_3d_model_files"].fillna(0.0)
+        + X["num_font_files"].fillna(0.0)
+    )
+
+    X["custom_asset_mb"] = X["asset_size_mb"].fillna(0.0) * X[
+        "has_custom_art"
+    ].fillna(0.0)
+    X["readme_richness"] = (
+        X["readme_num_headings"].fillna(0.0)
+        + X["readme_num_images"].fillna(0.0)
+        + X["readme_num_code_blocks"].fillna(0.0)
+    )
+    X["social_engagement"] = (
+        X["stars"].fillna(0.0)
+        + X["forks"].fillna(0.0)
+        + X["num_issues"].fillna(0.0)
+        + X["num_pull_requests"].fillna(0.0)
+        + X["num_releases"].fillna(0.0)
+    )
+    infra_cols = [
+        "has_tests",
+        "has_ci_config",
+        "has_dockerfile",
+        "has_backend",
+        "has_database",
+        "has_license",
+        "has_docs_folder",
+        "has_custom_domain",
+        "is_mobile_responsive",
+    ]
+    X["infra_score"] = X[infra_cols].fillna(0.0).sum(axis=1)
+
+    #explicit log1p features for heavy-tailed counts
+    for col in [
+        "lines_of_code",
+        "num_commits",
+        "active_commit_days",
+        "project_span_days",
+        "lines_added_total",
+        "asset_size_mb",
+        "readme_word_count",
+        "page_weight_kb",
+    ]:
+        if col in X.columns:
+            X[f"log1p_{col}"] = np.log1p(X[col].clip(lower=0.0))
+
+    #clean categoricals
+
+    base_cats = [c for c in CAT_COLS if c != "cat_x_lang"]
+    for col in base_cats:
+        if col in X.columns:
+            X[col] = pd.Series(
+                X[col].fillna("missing").astype(str).tolist(),
+                index=X.index,
+                dtype=object,
+            )
+    X["cat_x_lang"] = pd.Series(
+        (
+            X["project_category"].astype(str) + "__" + X["primary_language"].astype(str)
+        ).tolist(),
+        index=X.index,
+        dtype=object,
+    )
+
+    #group-relative benchmark
+
+    for grp in ["primary_language", "project_category"]:
+        med_loc = X.groupby(grp)["lines_of_code"].transform("median")
+        X[f"loc_ratio_vs_{grp}"] = X["lines_of_code"] / (med_loc + 1.0)
