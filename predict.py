@@ -72,4 +72,44 @@ def build_features(tr: pd.DataFrame, te: pd.DataFrame):
 
     X["has_git_history"] = X["num_commits"].notna().astype(float)
     X["has_readme_flag"] = (X["readme_word_count"].fillna(0.0) > 0).astype(float)
+    X["has_live_metrics"] = X["page_weight_kb"].notna().astype(float)
+    X["has_framework_flag"] = (X["framework"].notna() & (X["framework"].astype(str) != "none")).astype(float)
+
+    #per-author normalization
+
+    authors = X["num_commit_authors"].fillna(1.0).clip(lower=1.0)
+    X["loc_per_author"] = X["lines_of_code"] / authors
+    X["commit_per_author"] = X["num_commits"] / authors
+    X["active_days_per_author"] = X["lines_added_total"] / authors
+
+    #originality
+
+    clone_pen = 1.0-0.5 * X["is_clone_or_tutorial"].fillna(0.0)
+    fork_pen = 1.0-0.5 * X["is_forked_from_template"].fillna(0.0)
+    orig_factor = clone_pen*fork_pen
+    X["orig_factor"] = orig_factor
+    X["effective_loc"] = X["lines_of_code"] * orig_factor
+    X["effective_commits"] = X["num_commits"] * orig_factor
+    X["iterative_loc"] = X["lines_of_code"] * (1.0 - X["pct_code_in_first_commit"].fillna(0.0))
+    X["effective_iterative_loc"] = X["iterative_loc"] * orig_factor
+
+    #velocity, commit rythm & anti-inflamation ratios
+
+    X["loc_per_commit"] = X["lines_of_code"] / (X["num_commits"] + 1.0)
+    X["loc_per_active_day"] = X["lines_of_code"] / (X["active_commit_days"] + 1.0)
+    X["commit_per_active_day"] = X["num_of_code"] / (X["active_commit_days"] + 1.0)
+    X["active_day_ratio"] = X["active_commit_days"] / (X["project_span_days"])
+    X["net_lines"] = X["lines_added_total"] - X["lines_deleted_total"]
+    X["churn_volume"] = X["lines_added_total"] + X["lines_deleted_total"]
+    X["added_per_loc"] = X["lines_added_total"] / (X["lines_of_code"] + 1.0)
+    X["single_commit_dump_ratio"] = X["max_lines_in_one_commit"] / (X["lines_added_total"] + 1.0)
+    X["median_to_max_commit"] = X["median_lines_per_commit"] / (X["max_lines_in_one_commit"] + 1.0)
+    X["meaningul_commits"] = X["num_commits"] * (1.0 - X["pct_generic_commit_msgs"].fillna(0.0))
+    X["late_night_commits"] = X["pct_commits_late_nights"].fillna(0.0) * X["num_commits"].fillna(0.0)
+    X["weekend_commits"] = X["pct_commits_weekend"].fillna(0.0) * X["num_commits"].fillna(0.0)
+    X["commit_effort_score"] = X["active_commit_days"] * np.log1p(X["num_commits"].clip(lower=0.0))
+
+    #codebase architecture
+
+    X["code_per_file"] = X["lines_of_code"] / (X["num_source_files"] + 1.0)
     
