@@ -189,3 +189,63 @@ def build_features(tr: pd.DataFrame, te: pd.DataFrame):
     for grp in ["primary_language", "project_category"]:
         med_loc = X.groupby(grp)["lines_of_code"].transform("median")
         X[f"loc_ratio_vs_{grp}"] = X["lines_of_code"] / (med_loc + 1.0)
+        med_com = X.groupby(grp)["num_commits"].transform("median")
+        X[f"commits_ratio_vs_{grp}"] = X["num_commits"] / (med_com + 1.0)
+        med_days = X.groupby(grp)["active_commit_days"].transform("median")
+        X[f"days_ratio_vs_{grp}"] = X["active_commit_days"] / (med_days + 1.0)
+
+        X_cb = X.copy()
+        X_al = X.copy()
+        for col in CAT_COLS:
+            if col in X_al.columns:
+                X_al[col] = pd.Categorical(X_al[col])
+
+        return(
+            X_cb.iloc[:n_train].reset_index(drop=True),
+            X_cb.iloc[n_train:].reset_index(drop=True),
+            X_al.iloc[:n_train].reset_index(drop=True),
+            X_al.iloc[n_train:].reset_index(drop=True),
+        )
+
+    def add_oof_target_encoding(
+            X_tr_cb: pd.DataFrame,
+            X_te_cb: pd.DataFrame,
+            X_tr_al: pd.DataFrame,
+            X_te_al: pd.DataFrame,
+            y_log: np.ndarray,
+            splits: list,
+            smooth: float = 15.0,
+    ) -> None:
+        te_cols = [
+            "primary_language",
+            "framework",
+            "project_category",
+            "hosting_type",
+            "cat_x_lang",
+        ]
+
+        global_mean = float(np.mean(y_log))
+        for col in te_cols:
+            oof_te = np.full(len(X_tr_cb), global_mean, dtype=float)
+        for tr_idx, va_idx in splits:
+            s_cat = X_tr_cb[col].iloc[tr_idx]
+            s_y = pd.Series(y_log[tr_idx], index=s_cat.index)
+            stats = s_y.groupby(s_cat).agg(["count", "mean"])
+            enc = (stats["count"] * stats["mean"] + smooth * global_mean) / (
+                stats["count"] + smooth
+            )
+            oof_te[va_idx] = X_tr_cb[col].iloc[va_idx].map(enc).fillna(global_mean).values
+
+        full_cat = X_tr_cb[col]
+        full_y = pd.Series(y_log, index=full_cat.index)
+        full_stats = full_y.groupby(full_cat).agg(["count", "mean"])
+        full_enc = (
+            full_stats["count"] * full_stats["mean"] + smooth * global_mean
+        ) / (full_status["count"] + smooth)
+        te_vals = X_te_cb[col].map(full_enc).fillna(global_mean).values
+
+        feat_name = f"te_{col}"
+        X_tr_cb[feat_name] = oof_te
+        X_te_cb[feat_name] = te_vals
+        X_tr_al[feat_name] = oof_te
+        X_te_al[feat_name] = te_vals
