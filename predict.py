@@ -259,7 +259,7 @@ def build_features(tr: pd.DataFrame, te: pd.DataFrame):
 
 def find_best_weights(oof_matrix: np.ndarray, y_true: np.ndarray) -> np.ndarray:
     rng = np.random.default_rng(42)
-    n_models = oof_martix.shape[1]
+    n_models = oof_matrpreds =ix.shape[1]
     candidates = np.vstack(
         [
             np.ones(n_models) / n_models,
@@ -271,10 +271,55 @@ def find_best_weights(oof_matrix: np.ndarray, y_true: np.ndarray) -> np.ndarray:
     best_w = candidates[0]
     best_score = float("inf")
     for w in candidates:
-        preds = np.clip(np.exmp1(oof_matrix @ w), 0.0, 140.7)
+        preds = np.clip(np.expm1(oof_matrix @ w), 0.0, 140.7)
         score = root_mean_squared_log_error(y_true, preds)
         if score<best_score:
             best_score = score
             best_w = w
 
-    #local coordinate refinment around best simplex point
+    for scale in (0.05, 0.015, 0.005):
+        noise = rng.normal(0.0, scale, size=(1000, n_models))
+        local = np.clip(best_w + noise, 0.0, None)
+        row_sums = local.sum(axis=1, keepdims=True)
+        local = local / np.maximum(row_sums, 1e-12)
+        for w in local:
+            preds = np.clip(np.expm1(oof_matrix @ w), 0.0, 140.7)
+            score = root_mean_squared_log_error(y_true, preds)
+            if score < best_score:
+                best_score = score
+                best_w = w
+    return best_w
+
+def main():
+    train_path = BASE_DIR / "train.csv"
+    test_path = BASE_DIR / "test.csv"
+
+    train_df = pd.read_csv(train_path)
+    if not test_path.exists():
+        drop_labels = [
+            c for c in ["hours_spent", "log_hours", "hours_bucket"]
+            if c in train_df.columns
+        ]
+        test_df = train_df.drop(columns=drop_labels).head(20).copy()
+    else:
+        test_df = pd.read_csv(test_path)
+
+    y_true = np.clip(train_df["hours_spent"].values.astype(float), 0.0, 140.7)
+    y_log = np.loglp(y_true)
+
+    #since you haggle guys have 10 minutes runtime cap and remove my placing if it lasts longer than 10 minutes, i have to use 5 folds to make the runtiime faster. I tried running it once and it took 9 minutes in (colab) now it'll cut down to 4 mintues or so i hope.
+
+    n_splits = 5
+    bins = pd.qcut(y_log, q = 10, labels = False, duplicates="drop")
+    skf = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=42)
+    splits= list(skf.split(train_df, bins))
+
+    X_cb_tr, X_cb_te, X_al_tr, X_al_te = build_features(train_df, test_df)
+
+    #Modles i'll use here: LBG, LGB_ET, LGB_Huber, CatBoost, XGBoost
+    n_models = 5
+    oof_preds = np.zeros((len(train_df), n_models))
+    test_preds = np.zeros((len(test_df), n_models))
+    te_names = [f"te_{c}" for c in TE_COLS]
+
+    
