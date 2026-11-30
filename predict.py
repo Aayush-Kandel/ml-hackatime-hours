@@ -80,7 +80,15 @@ def engineer_base_features(df: pd.DataFrame) -> pd.DataFrame:
     git_cols = ["num_commits", "active_commit_days", "project_span_days", "lines_added_total"]
     live_cols = ["page_weights_kb", "num_js_files_loaded", "num_internal_pages"]
     X["n_missing_git"] = X[git_cols].isna().sum(axis=1).astype(float)
-    X["n_missing_live"] = 
+    X["n_missing_live"] = X[live_cols].isna().sum(axis=1).astype(float)
+
+    #numeric ordinals so trees can split monotonically
+    prior_map = {"0": 0.0, "1-2": 1.0, "3-5": 2.0, "6+":3.0}
+    age_map = {"<1": 0.0, "1-2": 1.0, "3-5": 2.0, "6+": 3.0}
+    cadence_map = {"sporadic": 0.0, "daily": 1.0, "frequent": 2.0}
+    X["author_prior_num"] = X["author_prior_projects"].map(prior_map)
+    X["author_age_num"] = X["author_account_age_years"].map(age_map)
+    X["commit_cadence_num"] = X["commit_cadence"].map(cadence_map)
 
     #informative missingness flags
     X["has_git_history"] = X["num_commits"].notna().astype(float)
@@ -132,6 +140,12 @@ def engineer_base_features(df: pd.DataFrame) -> pd.DataFrame:
     X["weekend_commits"] = X["pct_commits_weekend"].fillna(0.0) * X[
         "num_commits"
     ].fillna(0.0)
+    c_cnt = X["num_commits"].fillna(0.0)
+    X["smooth_late_night"] = (X["late_night_commits"] + 0.5) / (c_cnt + 5.0)
+    X["smooth_weekend"] = (X["weekend_commits"] + 0.5) / (c_cnt + 5.0)
+    X["smooth_generic_msgs"] = (
+        c_cnt * X["pct_generic_commit_msgs"].fillna(0.0) + 0.5
+    ) / (c_cnt + 5.0)
     X["commit_effort_score"] = X["active_commit_days"] * np.log1p(
         X["num_commits"].clip(lower=0.0)
     )
@@ -312,7 +326,7 @@ def main():
 
     #since you haggle guys have 10 minutes runtime cap and remove my placing if it lasts longer than 10 minutes, i have to use 5 folds to make the runtiime faster now it'll cut down to 4 mintues or so i hope.
 
-    n_splits = 5
+    n_splits = 10
     bins = pd.qcut(y_log, q = 10, labels = False, duplicates="drop")
     skf = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=42)
     splits= list(skf.split(train_df, bins))
@@ -506,7 +520,7 @@ def main():
 
     out.to_csv(BASE_DIR / "predictions.csv", index=False)
 
-    print(f"5-Fold Blended CV RMSLE: {cv_rmsle:.5f}")
+    print(f"{n_splits}-Fold Blended CV RMSLE: {cv_rmsle:.5f}")
     print(f"Wrote {len(out)} rows to predictions.csv")
 
 if __name__ == "__main__":
