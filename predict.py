@@ -400,5 +400,29 @@ def main():
         oof_preds[va_idx,1]= lgb_et.predict(X_va_al_f)
         test_preds[:,1] += lgb-et.predict(X_te_al_f) / n_splits
 
-        
+        #huberloss lightGBM so outlier hours don't pull splits
+        lgb_huber = LGBMRegressor(
+            objective="huber",
+            alpha = 1.0,
+            n_estimators=2500,
+            learning_rate=0.02,
+            num_leaves=31,
+            min_child_samples=25,
+            colsample_bytree=0.75,
+            subsample=0.8,
+            subsample_freq=1,
+            reg_alpha=0.5,
+            reg_lambda=1.5,
+            random_state=242 + fold,
+            n_jobs=-1,
+            verbose=-1,
+        )
+        lgb_huber.fit(
+            X_tr_al_f,
+            y_log[tr_idx],
+            eval_set=[(X_va_al_f, y_log[va_idx])],
+            callbacks= [early_stopping(120, verbose=False)],
+        )
+        oof_preds[va_idx, 2] = lgb_huber.predict(X_va_al_f)
+        test_preds[:, 2] += lgb_huber.predict(X_te_al_f) / n_splits
 
