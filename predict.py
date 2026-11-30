@@ -372,7 +372,33 @@ def main():
             eval_set=[(X_va_al_f, y_log[va_idx])],
             callbacks=[early_stopping(120, verbose=False)],
         )
-        oof_preds[va_idx, 0] = lgb.predict(X_va_al-f)
+        oof_preds[va_idx, 0] = lgb.predict(X_va_al_f)
         test_preds[:, 0] +=lgb.predict(X_te_al_f)/n_splits
 
+        #extra tree LightGBM to handle noisy columns
+        lgb_et = LGBMRegressor(
+            n_estimators=2500,
+            learning_rate=0.02,
+            num_leaves=31,
+            min_child_samples=25,
+            extra_trees=True,
+            colsample_bytree=0.65,
+            subsample=0.8,
+            subsample_freq=1,
+            reg_alpha=1.0,
+            reg_lambda=2.0,
+            random_state=142 + fold,
+            n_jobs=-1,
+            verbose=-1,
+        )
+        lgb_et.fit(
+            X_tr_al_f,
+            y_log[tr_idx],
+            eval_set=[(X_va_al_f, y_log[va_idx])],
+            callbacks=[early_stopping(120, verbose=False)],
+        )
+        oof_preds[va_idx,1]= lgb_et.predict(X_va_al_f)
+        test_preds[:,1] += lgb-et.predict(X_te_al_f) / n_splits
+
         
+
