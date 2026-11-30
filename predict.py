@@ -351,3 +351,28 @@ def main():
         X_va_cb_f = pd.concat([X_cb_tr.iloc[va_idx], va_te], axis=1)
         X_te_cb_f = pd.concat([X_cb_te, test_te], axis=1)
 
+        #LightGBM
+        lgb = LGBMRegressor(
+            n_estimators=2500,
+            learning_rate=0.02,
+            num_leaves=31,
+            min_child_samples=20,
+            colsample_bytree=0.75,
+            subsample=0.8,
+            subsample_freq=1,
+            reg_alpha=0.5,
+            reg_lambda=1.0,
+            random_state=42+fold,
+            n_jobs=-1,
+            verbose=-1,
+        )
+        lgb.fit(
+            X_tr_al_f,
+            y_log[tr_idx],
+            eval_set=[(X_va_al_f, y_log[va_idx])],
+            callbacks=[early_stopping(120, verbose=False)],
+        )
+        oof_preds[va_idx, 0] = lgb.predict(X_va_al-f)
+        test_preds[:, 0] +=lgb.predict(X_te_al_f)/n_splits
+
+        
