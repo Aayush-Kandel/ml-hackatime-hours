@@ -49,7 +49,7 @@ BOOL_COLS = [
     "is_forked_from_template",
 ]
 
-DROP_COLS = ["project_id", "hours_spent", "log_hours", "hours_bucket"]
+DROP_COLS = ["project_id", "hours_spent", "log_hours", "hours_bucket", "load_time_ms"]
 
 
 def normalize_booleans(frame: pd.DataFrame) -> pd.DataFrame:
@@ -74,6 +74,13 @@ def normalize_booleans(frame: pd.DataFrame) -> pd.DataFrame:
 def engineer_base_features(df: pd.DataFrame) -> pd.DataFrame:
     X = df.drop(columns=[c for c in DROP_COLS if c in df.columns]).copy()
     X = normalize_booleans(X)
+
+    #raw missingness counts
+    X["n_missingness_total"] = X.isna().sum(axis=1).astype(float)
+    git_cols = ["num_commits", "active_commit_days", "project_span_days", "lines_added_total"]
+    live_cols = ["page_weights_kb", "num_js_files_loaded", "num_internal_pages"]
+    X["n_missing_git"] = X[git_cols].isna().sum(axis=1).astype(float)
+    X["n_missing_live"] = 
 
     #informative missingness flags
     X["has_git_history"] = X["num_commits"].notna().astype(float)
@@ -130,7 +137,7 @@ def engineer_base_features(df: pd.DataFrame) -> pd.DataFrame:
     )
 
     #codebase architecture & engineering maturity
-    X["code_per_file"] = X["lines_of_code"] / (X["num_source_files"] + 1.0)
+    X["code_per_file"] = X["lines_of_code"] /   (X["num_source_files"] + 1.0)
     X["files_per_dir"] = X["num_source_files"] / (X["num_directories"] + 1.0)
     X["test_to_source_ratio"] = X["num_test_files"].fillna(0.0) / (
         X["num_source_files"] + 1.0
