@@ -5,7 +5,7 @@ from catboost import CatBoostRegressor
 from lightgbm import LGBMRegressor, early_stopping
 from sklearn.compose import ColumnTransformer
 from sklearn.impute import SimpleImputer
-from sklearn.linear_model import RidgeCV
+from sklearn.svm import SVR
 from sklearn.metrics import root_mean_squared_log_error
 from sklearn.model_selection import KFold, StratifiedKFold
 from sklearn.neural_network import MLPRegressor
@@ -409,18 +409,17 @@ def main():
         X_va_cb_f = pd.concat([X_cb_tr.iloc[va_idx], va_te], axis=1)
         X_te_cb_f = pd.concat([X_cb_te, test_te], axis=1)
 
-        #regularized shallow lightgbm
+        #expressive lightgbm for low-bias diversity against shallow trees
         lgb = LGBMRegressor(
             n_estimators=2500,
             learning_rate=0.02,
-            num_leaves=15,
-            max_depth=5,
-            min_child_samples=35,
-            colsample_bytree=0.5,
-            subsample=0.75,
+            num_leaves=31,
+            min_child_samples=20,
+            colsample_bytree=0.75,
+            subsample=0.8,
             subsample_freq=1,
-            reg_alpha=1.0,
-            reg_lambda=5.0,
+            reg_alpha=0.5,
+            reg_lambda=1.0,
             random_state=42 + fold,
             n_jobs=-1,
             verbose=-1,
@@ -466,9 +465,7 @@ def main():
             iterations=2500,
             learning_rate=0.03,
             depth=6,
-            l2_leaf_reg=8.0,
-            rsm=0.5,
-            random_strength=1.5,
+            l2_leaf_reg=5.0,
             max_ctr_complexity=2,
             cat_features=CAT_COLS,
             random_seed=42 + fold,
@@ -551,11 +548,11 @@ def main():
         oof_preds[va_idx, 4] = mlp.predict(X_va_nn)
         test_preds[:, 4] += mlp.predict(X_te_nn) / n_splits
 
-        #ridge regression on quantile-normalized features
-        ridge = RidgeCV(alphas=np.logspace(0, 4, 25))
-        ridge.fit(X_tr_nn, y_log[tr_idx])
-        oof_preds[va_idx, 5] = ridge.predict(X_va_nn)
-        test_preds[:, 5] += ridge.predict(X_te_nn) / n_splits
+        #rbf kernel svr on quantile-normalized features for smooth non-tree diversity
+        svr = SVR(kernel="rbf", C=1.5, epsilon=0.1, cache_size=500)
+        svr.fit(X_tr_nn, y_log[tr_idx])
+        oof_preds[va_idx, 5] = svr.predict(X_va_nn)
+        test_preds[:, 5] += svr.predict(X_te_nn) / n_splits
 
         print(f"Finished fold {fold + 1}/{n_splits}", flush=True)
 
@@ -563,7 +560,7 @@ def main():
     blend_oof = np.clip(np.expm1(oof_preds @ weights), min_h, 140.7)
     cv_rmsle = root_mean_squared_log_error(y_true, blend_oof)
 
-    names = ["LGB", "LGB_ET", "CAT", "XGB", "MLP", "Q_RIDGE"]
+    names = ["LGB", "LGB_ET", "CAT", "XGB", "MLP", "SVR"]
     for i, name in enumerate(names):
         m_score = root_mean_squared_log_error(
             y_true, np.clip(np.expm1(oof_preds[:, i]), min_h, 140.7)
