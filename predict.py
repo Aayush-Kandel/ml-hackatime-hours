@@ -78,7 +78,7 @@ def engineer_base_features(df: pd.DataFrame) -> pd.DataFrame:
     #raw missingness counts
     X["n_missingness_total"] = X.isna().sum(axis=1).astype(float)
     git_cols = ["num_commits", "active_commit_days", "project_span_days", "lines_added_total"]
-    live_cols = ["page_weights_kb", "num_js_files_loaded", "num_internal_pages"]
+    live_cols = ["page_weight_kb", "num_js_files_loaded", "num_internal_pages"]
     X["n_missing_git"] = X[git_cols].isna().sum(axis=1).astype(float)
     X["n_missing_live"] = X[live_cols].isna().sum(axis=1).astype(float)
 
