@@ -3,12 +3,8 @@ import numpy as np
 import pandas as pd
 from catboost import CatBoostRegressor
 from lightgbm import LGBMRegressor, early_stopping
-from sklearn.ensemble import HistGradientBoostingRegressor
-from sklearn.impute import SimpleImputer
-from sklearn.linear_model import RidgeCV
 from sklearn.metrics import root_mean_squared_log_error
 from sklearn.model_selection import StratifiedKFold
-from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import RobustScaler, TargetEncoder
 from xgboost import XGBRegressor
 
@@ -398,7 +394,7 @@ def main():
             callbacks=[early_stopping(120, verbose=False)],
         )
         oof_preds[va_idx,1]= lgb_et.predict(X_va_al_f)
-        test_preds[:,1] += lgb-et.predict(X_te_al_f) / n_splits
+        test_preds[:,1] += lgb_et.predict(X_te_al_f) / n_splits
 
         #huberloss lightGBM so outlier hours don't pull splits
         lgb_huber = LGBMRegressor(
