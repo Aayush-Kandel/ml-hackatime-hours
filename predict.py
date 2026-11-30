@@ -469,8 +469,7 @@ def main():
         xgb.fit(
             X_tr_al_f,
             y_log[tr_idx],
-            eval_X=X_va_al_f,
-            eval_y=y_log[va_idx],
+            eval_set=[(X_va_al_f, y_log[va_idx])],
             verbose = False,
         )
         oof_preds[va_idx, 4] = xgb.predict(X_va_al_f)
