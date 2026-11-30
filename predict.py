@@ -426,3 +426,77 @@ def main():
         oof_preds[va_idx, 2] = lgb_huber.predict(X_va_al_f)
         test_preds[:, 2] += lgb_huber.predict(X_te_al_f) / n_splits
 
+        # Catboost for categorials
+        cat = CatBoostRegressor(
+            iterations=2500,
+            learning_rate=0.03,
+            depth = 6,
+            l2_leaf_reg=5.0,
+            cat_features=CAT_COLS,
+            random_seed=42 + fold,
+            thread_count=-1,
+            verbose=0,
+        )
+        cat.fit(
+            X_tr_cb_f,
+            y_log[tr_idx],
+            eval_set=(X_va_cb_f, y_log[va_idx]),
+            early_stopping_rounds=120,
+        )
+        oof_preds[va_idx, 3] = cat.predict(X_va_cb_f)
+        test_preds[:, 3] += cat.predict(X_te_cb_f) / n_splits
+
+        #XGBoost histogram trees
+        xgb = XGBRegressor(
+            n_estimators=2500,
+            learning_rate=0.02,
+            max_depth=5,
+            min_child_weight=5,
+            colsample_bytree=0.75,
+            subsample=0.8,
+            reg_alpha=0.5,
+            reg_lambda=2.0,
+            enable_categorical=True,
+            tree_method="hist",
+            early_stopping_rounds=120,
+            random_state=42 + fold,
+            n_jobs=-1,
+        )
+
+        xgb.fit(
+            X_tr_al_f,
+            y_log[tr_idx],
+            eval_set=[(X_va_al_f, y_log[va_idx])],
+            verbose = False,
+        )
+        oof_preds[va_idx, 4] = xgb.predict(X_va_al_f)
+        test_preds[:, 4] += xgb.predict(X_te_al_f) / n_splits
+
+    weights = find_best_weights(oof_preds, y_true)
+    blend_oof = np.clip(np.expm1(oof_preds @ weights), 0.0, 140.7)
+    cv_rmsle = root_mean_squared_log_error(y_true, blend_oof)
+
+    names = ["LGB", "LGB_ET", "LGB_HUB", "CAT", "XGB"]
+    for i, name in enumerate(names):
+        m_score = root_mean_squared_log_error(
+            y_true, np.clip(np.expm1(oof_preds[:, i]), 0.0, 140.7)
+        )
+        print(f"{name:7s} OOF RMSLE: {m_score:.5f} | weight: {weights[i]:.3f}")
+
+    final_hours = np.clip(np.expm1(test_preds @ weights), 0.0, 140.7)
+    final_hours = np.nan_to_num(final_hours, nan=float(np.median(y_true)))
+
+    out = pd.DataFrame(
+        {
+            "project_id": test_df["project_id"].values,
+            "hours_spent": np.round(final_hours, 4),
+        }
+    )
+
+    out.to_csv(BASE_DIR / "predictions.csv", index=False)
+
+    print(f"5-Fold Blended CV RMSLE: {cv_rmsle:.5f}")
+    print(f"Wrote {len(out)} rows to predictions.csv")
+
+if __name__ == "__main__":
+    main()
