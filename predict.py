@@ -259,7 +259,7 @@ def build_features(tr: pd.DataFrame, te: pd.DataFrame):
 
 def find_best_weights(oof_matrix: np.ndarray, y_true: np.ndarray) -> np.ndarray:
     rng = np.random.default_rng(42)
-    n_models = oof_matrpreds =ix.shape[1]
+    n_models = oof_matrix.shape[1]
     candidates = np.vstack(
         [
             np.ones(n_models) / n_models,
@@ -305,9 +305,9 @@ def main():
         test_df = pd.read_csv(test_path)
 
     y_true = np.clip(train_df["hours_spent"].values.astype(float), 0.0, 140.7)
-    y_log = np.loglp(y_true)
+    y_log = np.log1p(y_true)
 
-    #since you haggle guys have 10 minutes runtime cap and remove my placing if it lasts longer than 10 minutes, i have to use 5 folds to make the runtiime faster. I tried running it once and it took 9 minutes in (colab) now it'll cut down to 4 mintues or so i hope.
+    #since you haggle guys have 10 minutes runtime cap and remove my placing if it lasts longer than 10 minutes, i have to use 5 folds to make the runtiime faster now it'll cut down to 4 mintues or so i hope.
 
     n_splits = 5
     bins = pd.qcut(y_log, q = 10, labels = False, duplicates="drop")
@@ -343,10 +343,11 @@ def main():
             index = X_cb_te.index,
         )
 
-        X_tr_al_f = pd.concat([X_al_tr.iloc[tr.idx], tr_te], axis=1)
+        X_tr_al_f = pd.concat([X_al_tr.iloc[tr_idx], tr_te], axis=1)
         X_va_al_f = pd.concat([X_al_tr.iloc[va_idx], va_te], axis=1)
         X_te_al_f = pd.concat([X_al_te, test_te], axis=1)
 
         X_tr_cb_f = pd.concat([X_cb_tr.iloc[tr_idx], tr_te], axis=1)
         X_va_cb_f = pd.concat([X_cb_tr.iloc[va_idx], va_te], axis=1)
         X_te_cb_f = pd.concat([X_cb_te, test_te], axis=1)
+
