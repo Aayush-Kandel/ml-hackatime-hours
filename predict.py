@@ -3,10 +3,11 @@ import numpy as np
 import pandas as pd
 from catboost import CatBoostRegressor
 from lightgbm import LGBMRegressor, early_stopping
-from sklearn.metrics import root_mean_squared_log_error
-from sklearn.model_selection import KFold, StratifiedKFold
 from sklearn.compose import ColumnTransformer
 from sklearn.impute import SimpleImputer
+from sklearn.linear_model import RidgeCV
+from sklearn.metrics import root_mean_squared_log_error
+from sklearn.model_selection import KFold, StratifiedKFold
 from sklearn.neural_network import MLPRegressor
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, QuantileTransformer, StandardScaler, TargetEncoder
@@ -79,7 +80,7 @@ def engineer_base_features(df: pd.DataFrame) -> pd.DataFrame:
     X = df.drop(columns=[c for c in DROP_COLS if c in df.columns]).copy()
     X = normalize_booleans(X)
 
-    #raw missingness counts
+    #raw missingness counts before adding derived columns
     X["n_missingness_total"] = X.isna().sum(axis=1).astype(float)
     git_cols = ["num_commits", "active_commit_days", "project_span_days", "lines_added_total"]
     live_cols = ["page_weight_kb", "num_js_files_loaded", "num_internal_pages"]
@@ -87,7 +88,7 @@ def engineer_base_features(df: pd.DataFrame) -> pd.DataFrame:
     X["n_missing_live"] = X[live_cols].isna().sum(axis=1).astype(float)
 
     #numeric ordinals so trees can split monotonically
-    prior_map = {"0": 0.0, "1-2": 1.0, "3-5": 2.0, "6+":3.0}
+    prior_map = {"0": 0.0, "1-2": 1.0, "3-5": 2.0, "6+": 3.0}
     age_map = {"<1": 0.0, "1-2": 1.0, "3-5": 2.0, "6+": 3.0}
     cadence_map = {"sporadic": 0.0, "daily": 1.0, "frequent": 2.0}
     X["author_prior_num"] = X["author_prior_projects"].map(prior_map)
@@ -108,8 +109,11 @@ def engineer_base_features(df: pd.DataFrame) -> pd.DataFrame:
     X["commits_per_author"] = X["num_commits"] / authors
     X["active_days_per_author"] = X["active_commit_days"] / authors
     X["added_per_author"] = X["lines_added_total"] / authors
+    X["loc_per_exp"] = np.log1p(X["lines_of_code"].clip(lower=0.0)) / (
+        X["author_prior_num"].fillna(0.0) + 1.0
+    )
 
-    #originality / boilerplate discounting
+    #originality and boilerplate discounting
     clone_pen = 1.0 - 0.5 * X["is_clone_or_tutorial"].fillna(0.0)
     fork_pen = 1.0 - 0.5 * X["is_forked_from_template"].fillna(0.0)
     orig_factor = clone_pen * fork_pen
@@ -121,7 +125,7 @@ def engineer_base_features(df: pd.DataFrame) -> pd.DataFrame:
     )
     X["effective_iterative_loc"] = X["iterative_loc"] * orig_factor
 
-    #velocity, commit rhythm & anti-inflation ratios
+    #velocity, commit rhythm, and anti-inflation ratios
     X["loc_per_commit"] = X["lines_of_code"] / (X["num_commits"] + 1.0)
     X["loc_per_active_day"] = X["lines_of_code"] / (X["active_commit_days"] + 1.0)
     X["commits_per_active_day"] = X["num_commits"] / (X["active_commit_days"] + 1.0)
@@ -144,18 +148,28 @@ def engineer_base_features(df: pd.DataFrame) -> pd.DataFrame:
     X["weekend_commits"] = X["pct_commits_weekend"].fillna(0.0) * X[
         "num_commits"
     ].fillna(0.0)
+
+    #bayesian-smoothed commit rates so 1-commit repos dont distort ratios
     c_cnt = X["num_commits"].fillna(0.0)
     X["smooth_late_night"] = (X["late_night_commits"] + 0.5) / (c_cnt + 5.0)
     X["smooth_weekend"] = (X["weekend_commits"] + 0.5) / (c_cnt + 5.0)
     X["smooth_generic_msgs"] = (
         c_cnt * X["pct_generic_commit_msgs"].fillna(0.0) + 0.5
     ) / (c_cnt + 5.0)
+
     X["commit_effort_score"] = X["active_commit_days"] * np.log1p(
         X["num_commits"].clip(lower=0.0)
     )
-    X["loc_per_span_day"] = X["lines_of_code"] / (X["project_span_days"] +1.0)
+    X["effort_log_sum"] = (
+        np.log1p(X["active_commit_days"].fillna(0.0).clip(lower=0.0))
+        + np.log1p(X["num_commits"].fillna(0.0).clip(lower=0.0))
+        + np.log1p(X["lines_of_code"].fillna(0.0).clip(lower=0.0))
+    )
+    X["loc_per_span_day"] = X["lines_of_code"] / (X["project_span_days"] + 1.0)
     X["deleted_per_commit"] = X["lines_deleted_total"] / (X["num_commits"] + 1.0)
-    X["churn_x_log_commits"] = X["churn_ratio"] * np.log1p(X["num_commits"].clip(lower=0.0))
+    X["churn_x_log_commits"] = X["churn_ratio"] * np.log1p(
+        X["num_commits"].clip(lower=0.0)
+    )
     X["msg_quality"] = X["avg_commit_msg_length"] * (
         1.0 - X["pct_generic_commit_msgs"].fillna(0.0)
     )
@@ -165,8 +179,8 @@ def engineer_base_features(df: pd.DataFrame) -> pd.DataFrame:
         * np.log1p(X["asset_size_mb"].clip(lower=0.0))
     )
 
-    #codebase architecture & engineering maturity
-    X["code_per_file"] = X["lines_of_code"] /   (X["num_source_files"] + 1.0)
+    #codebase architecture and engineering maturity
+    X["code_per_file"] = X["lines_of_code"] / (X["num_source_files"] + 1.0)
     X["files_per_dir"] = X["num_source_files"] / (X["num_directories"] + 1.0)
     X["test_to_source_ratio"] = X["num_test_files"].fillna(0.0) / (
         X["num_source_files"] + 1.0
@@ -222,7 +236,7 @@ def engineer_base_features(df: pd.DataFrame) -> pd.DataFrame:
         if col in X.columns:
             X[f"log1p_{col}"] = np.log1p(X[col].clip(lower=0.0))
 
-    #clean categoricals as plain Python object strings (Pandas 3.1+ & CatBoost safe)
+    #clean categoricals as plain python object strings for catboost and pandas
     base_cats = [c for c in CAT_COLS if c != "cat_x_lang"]
     for col in base_cats:
         if col in X.columns:
@@ -246,7 +260,7 @@ def build_features(tr: pd.DataFrame, te: pd.DataFrame):
     X_tr = engineer_base_features(tr)
     X_te = engineer_base_features(te)
 
-    #group-relative benchmarks fitted strictly on train_df (zero train-test shift)
+    #group-relative benchmarks fitted strictly on train_df
     for grp in ["primary_language", "project_category"]:
         for col, prefix in [
             ("lines_of_code", "loc"),
@@ -262,18 +276,18 @@ def build_features(tr: pd.DataFrame, te: pd.DataFrame):
                 X_te[grp].map(med_map).fillna(global_med) + 1.0
             )
 
-    # frequency encoding fitted strictly on train_df (separates common stacks from rare ones)
+    #frequency encoding fitted strictly on train_df
     for col in ["primary_language", "framework", "cat_x_lang"]:
         freq = X_tr[col].value_counts(normalize=True)
         X_tr[f"freq_{col}"] = X_tr[col].map(freq).fillna(0.0)
         X_te[f"freq_{col}"] = X_te[col].map(freq).fillna(0.0)
 
-    #replace infinities with NaN for numerical stability
+    #replace infinities with nan for numerical stability
     num_cols = [c for c in X_tr.columns if c not in CAT_COLS]
     X_tr[num_cols] = X_tr[num_cols].replace([np.inf, -np.inf], np.nan)
     X_te[num_cols] = X_te[num_cols].replace([np.inf, -np.inf], np.nan)
 
-    #cap categorical cardinality <= 151 for HGB/LGB/XGB (prevents HGB >255 crash)
+    #cap categorical cardinality for tree models
     X_al_tr = X_tr.copy()
     X_al_te = X_te.copy()
     for col in CAT_COLS:
@@ -295,38 +309,42 @@ def build_features(tr: pd.DataFrame, te: pd.DataFrame):
         X_al_te.reset_index(drop=True),
     )
 
+
 def find_best_weights(oof_matrix: np.ndarray, y_true: np.ndarray) -> np.ndarray:
     rng = np.random.default_rng(42)
     n_models = oof_matrix.shape[1]
+    min_h = float(np.min(y_true))
     candidates = np.vstack(
         [
             np.ones(n_models) / n_models,
             np.eye(n_models),
-            rng.dirichlet(np.ones(n_models), size=6000),
+            rng.dirichlet(np.ones(n_models), size=8000),
         ]
     )
 
     best_w = candidates[0]
     best_score = float("inf")
     for w in candidates:
-        preds = np.clip(np.expm1(oof_matrix @ w), 0.0, 140.7)
+        preds = np.clip(np.expm1(oof_matrix @ w), min_h, 140.7)
         score = root_mean_squared_log_error(y_true, preds)
-        if score<best_score:
+        if score < best_score:
             best_score = score
             best_w = w
 
-    for scale in (0.05, 0.015, 0.005):
-        noise = rng.normal(0.0, scale, size=(1000, n_models))
+    #local coordinate refinement around best simplex weights
+    for scale in (0.05, 0.015, 0.004):
+        noise = rng.normal(0.0, scale, size=(1200, n_models))
         local = np.clip(best_w + noise, 0.0, None)
         row_sums = local.sum(axis=1, keepdims=True)
         local = local / np.maximum(row_sums, 1e-12)
         for w in local:
-            preds = np.clip(np.expm1(oof_matrix @ w), 0.0, 140.7)
+            preds = np.clip(np.expm1(oof_matrix @ w), min_h, 140.7)
             score = root_mean_squared_log_error(y_true, preds)
             if score < best_score:
                 best_score = score
                 best_w = w
     return best_w
+
 
 def main():
     train_path = BASE_DIR / "train.csv"
@@ -344,24 +362,24 @@ def main():
 
     y_true = np.clip(train_df["hours_spent"].values.astype(float), 0.0, 140.7)
     y_log = np.log1p(y_true)
+    min_h = float(np.min(y_true))
 
-    #since you haggle guys have 10 minutes runtime cap and remove my placing if it lasts longer than 10 minutes, i have to use 5 folds to make the runtiime faster now it'll cut down to 4 mintues or so i hope.
-
+    #10 stratified folds for lower variance and better rmsle
     n_splits = 10
-    bins = pd.qcut(y_log, q = 10, labels = False, duplicates="drop")
+    bins = pd.qcut(y_log, q=10, labels=False, duplicates="drop")
     skf = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=42)
-    splits= list(skf.split(train_df, bins))
+    splits = list(skf.split(train_df, bins))
 
     X_cb_tr, X_cb_te, X_al_tr, X_al_te = build_features(train_df, test_df)
 
-    #Modles i'll use here: LBG, LGB_ET, LGB_Huber, CatBoost, XGBoost
+    #models: lgb, lgb_et, cat, xgb, mlp, q_ridge
     n_models = 6
     oof_preds = np.zeros((len(train_df), n_models))
     test_preds = np.zeros((len(test_df), n_models))
     te_names = [f"te_{c}" for c in TE_COLS]
 
     for fold, (tr_idx, va_idx) in enumerate(splits):
-        #including encoding only on training folds so validation doesn't leak, pretty slick 
+        #fit target encoding strictly inside training folds so validation never leaks
         te = TargetEncoder(
             target_type="continuous",
             smooth="auto",
@@ -380,7 +398,7 @@ def main():
         test_te = pd.DataFrame(
             te.transform(X_cb_te[TE_COLS]),
             columns=te_names,
-            index = X_cb_te.index,
+            index=X_cb_te.index,
         )
 
         X_tr_al_f = pd.concat([X_al_tr.iloc[tr_idx], tr_te], axis=1)
@@ -391,18 +409,19 @@ def main():
         X_va_cb_f = pd.concat([X_cb_tr.iloc[va_idx], va_te], axis=1)
         X_te_cb_f = pd.concat([X_cb_te, test_te], axis=1)
 
-        #LightGBM
+        #regularized shallow lightgbm
         lgb = LGBMRegressor(
             n_estimators=2500,
             learning_rate=0.02,
-            num_leaves=31,
-            min_child_samples=20,
-            colsample_bytree=0.75,
-            subsample=0.8,
+            num_leaves=15,
+            max_depth=5,
+            min_child_samples=35,
+            colsample_bytree=0.5,
+            subsample=0.75,
             subsample_freq=1,
-            reg_alpha=0.5,
-            reg_lambda=1.0,
-            random_state=42+fold,
+            reg_alpha=1.0,
+            reg_lambda=5.0,
+            random_state=42 + fold,
             n_jobs=-1,
             verbose=-1,
         )
@@ -414,20 +433,20 @@ def main():
             callbacks=[early_stopping(120, verbose=False)],
         )
         oof_preds[va_idx, 0] = lgb.predict(X_va_al_f)
-        test_preds[:, 0] +=lgb.predict(X_te_al_f)/n_splits
+        test_preds[:, 0] += lgb.predict(X_te_al_f) / n_splits
 
-        #extra tree LightGBM to handle noisy columns
+        #extra trees lightgbm for noisy columns
         lgb_et = LGBMRegressor(
             n_estimators=2500,
             learning_rate=0.02,
-            num_leaves=31,
-            min_child_samples=25,
+            num_leaves=23,
+            min_child_samples=30,
             extra_trees=True,
-            colsample_bytree=0.65,
+            colsample_bytree=0.5,
             subsample=0.8,
             subsample_freq=1,
-            reg_alpha=1.0,
-            reg_lambda=2.0,
+            reg_alpha=1.5,
+            reg_lambda=5.0,
             random_state=142 + fold,
             n_jobs=-1,
             verbose=-1,
@@ -439,43 +458,17 @@ def main():
             eval_y=y_log[va_idx],
             callbacks=[early_stopping(120, verbose=False)],
         )
-        oof_preds[va_idx,1]= lgb_et.predict(X_va_al_f)
-        test_preds[:,1] += lgb_et.predict(X_te_al_f) / n_splits
+        oof_preds[va_idx, 1] = lgb_et.predict(X_va_al_f)
+        test_preds[:, 1] += lgb_et.predict(X_te_al_f) / n_splits
 
-
-        #huberloss lightGBM so outlier hours don't pull splits
-        lgb_huber = LGBMRegressor(
-            objective="huber",
-            alpha = 1.0,
-            n_estimators=2500,
-            learning_rate=0.02,
-            num_leaves=31,
-            min_child_samples=25,
-            colsample_bytree=0.75,
-            subsample=0.8,
-            subsample_freq=1,
-            reg_alpha=0.5,
-            reg_lambda=1.5,
-            random_state=242 + fold,
-            n_jobs=-1,
-            verbose=-1,
-        )
-        lgb_huber.fit(
-            X_tr_al_f,
-            y_log[tr_idx],
-            eval_X=X_va_al_f,
-            eval_y=y_log[va_idx],
-            callbacks= [early_stopping(120, verbose=False)],
-        )
-        oof_preds[va_idx, 2] = lgb_huber.predict(X_va_al_f)
-        test_preds[:, 2] += lgb_huber.predict(X_te_al_f) / n_splits
-
-        # Catboost for categorials
+        #catboost with native categorical handling
         cat = CatBoostRegressor(
             iterations=2500,
             learning_rate=0.03,
-            depth = 6,
-            l2_leaf_reg=5.0,
+            depth=6,
+            l2_leaf_reg=8.0,
+            rsm=0.5,
+            random_strength=1.5,
             max_ctr_complexity=2,
             cat_features=CAT_COLS,
             random_seed=42 + fold,
@@ -488,36 +481,35 @@ def main():
             eval_set=(X_va_cb_f, y_log[va_idx]),
             early_stopping_rounds=120,
         )
-        oof_preds[va_idx, 3] = cat.predict(X_va_cb_f)
-        test_preds[:, 3] += cat.predict(X_te_cb_f) / n_splits
+        oof_preds[va_idx, 2] = cat.predict(X_va_cb_f)
+        test_preds[:, 2] += cat.predict(X_te_cb_f) / n_splits
 
-        #XGBoost histogram trees
+        #regularized shallow xgboost
         xgb = XGBRegressor(
             n_estimators=2500,
             learning_rate=0.02,
-            max_depth=5,
-            min_child_weight=5,
-            colsample_bytree=0.75,
-            subsample=0.8,
-            reg_alpha=0.5,
-            reg_lambda=2.0,
+            max_depth=4,
+            min_child_weight=10,
+            colsample_bytree=0.5,
+            subsample=0.75,
+            reg_alpha=1.0,
+            reg_lambda=5.0,
             enable_categorical=True,
             tree_method="hist",
             early_stopping_rounds=120,
             random_state=42 + fold,
             n_jobs=-1,
         )
-
         xgb.fit(
             X_tr_al_f,
             y_log[tr_idx],
             eval_set=[(X_va_al_f, y_log[va_idx])],
-            verbose = False,
+            verbose=False,
         )
-        oof_preds[va_idx, 4] = xgb.predict(X_va_al_f)
-        test_preds[:, 4] += xgb.predict(X_te_al_f) / n_splits
+        oof_preds[va_idx, 3] = xgb.predict(X_va_al_f)
+        test_preds[:, 3] += xgb.predict(X_te_al_f) / n_splits
 
-        #Neural net on quantile normalized features for non-tree diversity
+        #shared quantile-normal and one-hot preprocessing for non-tree models
         num_f = [c for c in X_tr_al_f.columns if c not in CAT_COLS]
         pre = ColumnTransformer(
             [
@@ -539,43 +531,46 @@ def main():
                 ),
             ]
         )
-        mlp = Pipeline(
-            [
-                ("pre", pre),
-                (
-                    "net",
-                    MLPRegressor(
-                        hidden_layer_sizes=(128, 64),
-                        alpha=0.5,
-                        batch_size=128,
-                        learning_rate_init=1e-3,
-                        max_iter=200,
-                        early_stopping=True,
-                        validation_fraction=0.12,
-                        n_iter_no_change=12,
-                        random_state=42 + fold,
-                    ),
-                ),
-            ]
+        X_tr_nn = pre.fit_transform(X_tr_al_f)
+        X_va_nn = pre.transform(X_va_al_f)
+        X_te_nn = pre.transform(X_te_al_f)
+
+        #regularized neural net for smooth non-tree diversity
+        mlp = MLPRegressor(
+            hidden_layer_sizes=(64, 32),
+            alpha=2.0,
+            batch_size=128,
+            learning_rate_init=1e-3,
+            max_iter=200,
+            early_stopping=True,
+            validation_fraction=0.12,
+            n_iter_no_change=12,
+            random_state=42 + fold,
         )
-        mlp.fit(X_tr_al_f, y_log[tr_idx])
-        oof_preds[va_idx, 5] = mlp.predict(X_va_al_f)
-        test_preds[:, 5] += mlp.predict(X_te_al_f) / n_splits
+        mlp.fit(X_tr_nn, y_log[tr_idx])
+        oof_preds[va_idx, 4] = mlp.predict(X_va_nn)
+        test_preds[:, 4] += mlp.predict(X_te_nn) / n_splits
+
+        #ridge regression on quantile-normalized features
+        ridge = RidgeCV(alphas=np.logspace(0, 4, 25))
+        ridge.fit(X_tr_nn, y_log[tr_idx])
+        oof_preds[va_idx, 5] = ridge.predict(X_va_nn)
+        test_preds[:, 5] += ridge.predict(X_te_nn) / n_splits
 
         print(f"Finished fold {fold + 1}/{n_splits}", flush=True)
 
     weights = find_best_weights(oof_preds, y_true)
-    blend_oof = np.clip(np.expm1(oof_preds @ weights), 0.0, 140.7)
+    blend_oof = np.clip(np.expm1(oof_preds @ weights), min_h, 140.7)
     cv_rmsle = root_mean_squared_log_error(y_true, blend_oof)
 
-    names = ["LGB", "LGB_ET", "LGB_HUB", "CAT", "XGB", "MLP"]
+    names = ["LGB", "LGB_ET", "CAT", "XGB", "MLP", "Q_RIDGE"]
     for i, name in enumerate(names):
         m_score = root_mean_squared_log_error(
-            y_true, np.clip(np.expm1(oof_preds[:, i]), 0.0, 140.7)
+            y_true, np.clip(np.expm1(oof_preds[:, i]), min_h, 140.7)
         )
         print(f"{name:7s} OOF RMSLE: {m_score:.5f} | weight: {weights[i]:.3f}")
 
-    final_hours = np.clip(np.expm1(test_preds @ weights), 0.0, 140.7)
+    final_hours = np.clip(np.expm1(test_preds @ weights), min_h, 140.7)
     final_hours = np.nan_to_num(final_hours, nan=float(np.median(y_true)))
 
     out = pd.DataFrame(
@@ -584,11 +579,11 @@ def main():
             "hours_spent": np.round(final_hours, 4),
         }
     )
-
     out.to_csv(BASE_DIR / "predictions.csv", index=False)
 
     print(f"{n_splits}-Fold Blended CV RMSLE: {cv_rmsle:.5f}")
     print(f"Wrote {len(out)} rows to predictions.csv")
+
 
 if __name__ == "__main__":
     main()
