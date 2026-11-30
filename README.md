@@ -13,5 +13,4 @@ Make sure `train.csv` (and `test.csv` if evaluating) are in the same folder as `
 ```bash
 python -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt
 python predict.py
