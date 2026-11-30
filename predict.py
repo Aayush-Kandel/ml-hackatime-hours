@@ -5,7 +5,11 @@ from catboost import CatBoostRegressor
 from lightgbm import LGBMRegressor, early_stopping
 from sklearn.metrics import root_mean_squared_log_error
 from sklearn.model_selection import KFold, StratifiedKFold
-from sklearn.preprocessing import RobustScaler, TargetEncoder
+from sklearn.compose import ColumnTransformer
+from sklearn.impute import SimpleImputer
+from sklearn.neural_network import MLPRegressor
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import OneHotEncoder, QuantileTransformer, StandardScaler, TargetEncoder
 from xgboost import XGBRegressor
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -149,6 +153,17 @@ def engineer_base_features(df: pd.DataFrame) -> pd.DataFrame:
     X["commit_effort_score"] = X["active_commit_days"] * np.log1p(
         X["num_commits"].clip(lower=0.0)
     )
+    X["loc_per_span_day"] = X["lines_of_code"] / (X["project_span_days"] +1.0)
+    X["deleted_per_commit"] = X["lines_deleted_total"] / (X["num_commits"] + 1.0)
+    X["churn_x_log_commits"] = X["churn_ratio"] * np.log1p(X["num_commits"].clip(lower=0.0))
+    X["msg_quality"] = X["avg_commit_msg_length"] * (
+        1.0 - X["pct_generic_commit_msgs"].fillna(0.0)
+    )
+    X["merge_ratio"] = X["num_merge_commits"] / (X["num_commits"] + 1.0)
+    X["asset_x_code"] = (
+        np.log1p(X["lines_of_code"].clip(lower=0.0))
+        * np.log1p(X["asset_size_mb"].clip(lower=0.0))
+    )
 
     #codebase architecture & engineering maturity
     X["code_per_file"] = X["lines_of_code"] /   (X["num_source_files"] + 1.0)
@@ -247,6 +262,12 @@ def build_features(tr: pd.DataFrame, te: pd.DataFrame):
                 X_te[grp].map(med_map).fillna(global_med) + 1.0
             )
 
+    # frequency encoding fitted strictly on train_df (separates common stacks from rare ones)
+    for col in ["primary_language", "framework", "cat_x_lang"]:
+        freq = X_tr[col].value_counts(normalize=True)
+        X_tr[f"freq_{col}"] = X_tr[col].map(freq).fillna(0.0)
+        X_te[f"freq_{col}"] = X_te[col].map(freq).fillna(0.0)
+
     #replace infinities with NaN for numerical stability
     num_cols = [c for c in X_tr.columns if c not in CAT_COLS]
     X_tr[num_cols] = X_tr[num_cols].replace([np.inf, -np.inf], np.nan)
@@ -334,7 +355,7 @@ def main():
     X_cb_tr, X_cb_te, X_al_tr, X_al_te = build_features(train_df, test_df)
 
     #Modles i'll use here: LBG, LGB_ET, LGB_Huber, CatBoost, XGBoost
-    n_models = 5
+    n_models = 6
     oof_preds = np.zeros((len(train_df), n_models))
     test_preds = np.zeros((len(test_df), n_models))
     te_names = [f"te_{c}" for c in TE_COLS]
@@ -495,13 +516,59 @@ def main():
         )
         oof_preds[va_idx, 4] = xgb.predict(X_va_al_f)
         test_preds[:, 4] += xgb.predict(X_te_al_f) / n_splits
+
+        #Neural net on quantile normalized features for non-tree diversity
+        num_f = [c for c in X_tr_al_f.columns if c not in CAT_COLS]
+        pre = ColumnTransformer(
+            [
+                (
+                    "num",
+                    Pipeline(
+                        [
+                            ("imp", SimpleImputer(strategy="median")),
+                            ("qt", QuantileTransformer(n_quantiles=400, output_distribution="normal", random_state=42 + fold)),
+                            ("sc", StandardScaler()),
+                        ]
+                    ),
+                    num_f,
+                ),
+                (
+                    "cat",
+                    OneHotEncoder(handle_unknown="ignore", min_frequency=15, sparse_output=False),
+                    CAT_COLS,
+                ),
+            ]
+        )
+        mlp = Pipeline(
+            [
+                ("pre", pre),
+                (
+                    "net",
+                    MLPRegressor(
+                        hidden_layer_sizes=(128, 64),
+                        alpha=0.5,
+                        batch_size=128,
+                        learning_rate_init=1e-3,
+                        max_iter=200,
+                        early_stopping=True,
+                        validation_fraction=0.12,
+                        n_iter_no_change=12,
+                        random_state=42 + fold,
+                    ),
+                ),
+            ]
+        )
+        mlp.fit(X_tr_al_f, y_log[tr_idx])
+        oof_preds[va_idx, 5] = mlp.predict(X_va_al_f)
+        test_preds[:, 5] += mlp.predict(X_te_al_f) / n_splits
+
         print(f"Finished fold {fold + 1}/{n_splits}", flush=True)
 
     weights = find_best_weights(oof_preds, y_true)
     blend_oof = np.clip(np.expm1(oof_preds @ weights), 0.0, 140.7)
     cv_rmsle = root_mean_squared_log_error(y_true, blend_oof)
 
-    names = ["LGB", "LGB_ET", "LGB_HUB", "CAT", "XGB"]
+    names = ["LGB", "LGB_ET", "LGB_HUB", "CAT", "XGB", "MLP"]
     for i, name in enumerate(names):
         m_score = root_mean_squared_log_error(
             y_true, np.clip(np.expm1(oof_preds[:, i]), 0.0, 140.7)
