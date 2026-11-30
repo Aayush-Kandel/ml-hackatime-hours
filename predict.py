@@ -4,7 +4,7 @@ import pandas as pd
 from catboost import CatBoostRegressor
 from lightgbm import LGBMRegressor, early_stopping
 from sklearn.metrics import root_mean_squared_log_error
-from sklearn.model_selection import StratifiedKFold
+from sklearn.model_selection import KFold, StratifiedKFold
 from sklearn.preprocessing import RobustScaler, TargetEncoder
 from xgboost import XGBRegressor
 
@@ -321,7 +321,9 @@ def main():
     for fold, (tr_idx, va_idx) in enumerate(splits):
         #including encoding only on training folds so validation doesn't leak, pretty slick 
         te = TargetEncoder(
-            target_type="continuous", smooth="auto", cv=5, random_state=42 + fold
+            target_type="continuous",
+            smooth="auto",
+            cv=KFold(n_splits=5, shuffle=True, random_state=42 + fold),
         )
         tr_te = pd.DataFrame(
             te.fit_transform(X_cb_tr[TE_COLS].iloc[tr_idx], y_log[tr_idx]),
@@ -365,7 +367,8 @@ def main():
         lgb.fit(
             X_tr_al_f,
             y_log[tr_idx],
-            eval_set=[(X_va_al_f, y_log[va_idx])],
+            eval_X=X_va_al_f,
+            eval_y=y_log[va_idx],
             callbacks=[early_stopping(120, verbose=False)],
         )
         oof_preds[va_idx, 0] = lgb.predict(X_va_al_f)
@@ -390,11 +393,13 @@ def main():
         lgb_et.fit(
             X_tr_al_f,
             y_log[tr_idx],
-            eval_set=[(X_va_al_f, y_log[va_idx])],
+            eval_X=X_va_al_f,
+            eval_y=y_log[va_idx],
             callbacks=[early_stopping(120, verbose=False)],
         )
         oof_preds[va_idx,1]= lgb_et.predict(X_va_al_f)
         test_preds[:,1] += lgb_et.predict(X_te_al_f) / n_splits
+
 
         #huberloss lightGBM so outlier hours don't pull splits
         lgb_huber = LGBMRegressor(
@@ -416,7 +421,8 @@ def main():
         lgb_huber.fit(
             X_tr_al_f,
             y_log[tr_idx],
-            eval_set=[(X_va_al_f, y_log[va_idx])],
+            eval_X=X_va_al_f,
+            eval_y=y_log[va_idx],
             callbacks= [early_stopping(120, verbose=False)],
         )
         oof_preds[va_idx, 2] = lgb_huber.predict(X_va_al_f)
@@ -428,6 +434,7 @@ def main():
             learning_rate=0.03,
             depth = 6,
             l2_leaf_reg=5.0,
+            max_ctr_complexity=2,
             cat_features=CAT_COLS,
             random_seed=42 + fold,
             thread_count=-1,
@@ -462,11 +469,13 @@ def main():
         xgb.fit(
             X_tr_al_f,
             y_log[tr_idx],
-            eval_set=[(X_va_al_f, y_log[va_idx])],
+            eval_X=X_va_al_f,
+            eval_y=y_log[va_idx],
             verbose = False,
         )
         oof_preds[va_idx, 4] = xgb.predict(X_va_al_f)
         test_preds[:, 4] += xgb.predict(X_te_al_f) / n_splits
+        print(f"Finished fold {fold + 1}/{n_splits}", flush=True)
 
     weights = find_best_weights(oof_preds, y_true)
     blend_oof = np.clip(np.expm1(oof_preds @ weights), 0.0, 140.7)
