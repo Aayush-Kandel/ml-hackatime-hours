@@ -322,4 +322,31 @@ def main():
     test_preds = np.zeros((len(test_df), n_models))
     te_names = [f"te_{c}" for c in TE_COLS]
 
-    
+    for fold, (tr_idx, va_idx) in enumerate(splits):
+        #including encoding only on training folds so validation doesn't leak, pretty slick 
+        te = TargetEncoder(
+            target_type="continuous", smooth="auto", cv=5, random_state=42 + fold
+        )
+        tr_te = pd.DataFrame(
+            te.fit_transform(X_cb_tr[TE_COLS].iloc[tr_idx], y_log[tr_idx]),
+            columns=te_names,
+            index=tr_idx,
+        )
+        va_te = pd.DataFrame(
+            te.transform(X_cb_tr[TE_COLS].iloc[va_idx]),
+            columns=te_names,
+            index=va_idx,
+        )
+        test_te = pd.DataFrame(
+            te.transform(X_cb_te[TE_COLS]),
+            columns=te_names,
+            index = X_cb_te.index,
+        )
+
+        X_tr_al_f = pd.concat([X_al_tr.iloc[tr.idx], tr_te], axis=1)
+        X_va_al_f = pd.concat([X_al_tr.iloc[va_idx], va_te], axis=1)
+        X_te_al_f = pd.concat([X_al_te, test_te], axis=1)
+
+        X_tr_cb_f = pd.concat([X_cb_tr.iloc[tr_idx], tr_te], axis=1)
+        X_va_cb_f = pd.concat([X_cb_tr.iloc[va_idx], va_te], axis=1)
+        X_te_cb_f = pd.concat([X_cb_te, test_te], axis=1)
